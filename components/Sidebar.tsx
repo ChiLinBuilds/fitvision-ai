@@ -11,14 +11,25 @@ import {
   AlertCircle,
   Trash2,
   ImagePlus,
+  Scissors,
+  RefreshCw,
 } from 'lucide-react';
-import type {
-  ExtractGarmentResponse,
-  Garment,
-  GarmentCategory,
-  UserPhoto,
-} from '@/types/try-on';
+import type { Garment, GarmentCategory, UserPhoto } from '@/types/try-on';
 import { cn, fileToDataUrl, formatBytes, uid } from '@/lib/utils';
+import {
+  compositeOnColor,
+  removeBackgroundInBrowser,
+  standardizeToMannequinFrame,
+} from '@/lib/imageProcessing';
+import MannequinSilhouette from '@/components/MannequinSilhouette';
+
+const BG_COLORS: { name: string; value: string }[] = [
+  { name: 'Light gray', value: '#e5e7eb' },
+  { name: 'White', value: '#ffffff' },
+  { name: 'Warm beige', value: '#e7ddc9' },
+  { name: 'Studio green', value: '#2f6b4f' },
+  { name: 'Deep slate', value: '#0f172a' },
+];
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB cap for data-URI safety.
 
@@ -135,13 +146,29 @@ function BodyPhotoTab({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  const [bgColor, setBgColor] = useState<string>(BG_COLORS[0].value);
+  const [isProcessing, setIsProcessing] = useState<
+    'removing' | 'compositing' | 'framing' | null
+  >(null);
+  const [hasBackgroundRemoved, setHasBackgroundRemoved] = useState(false);
+  const [mannequinFrame, setMannequinFrame] = useState(true);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const setUrl = useCallback(
+  const setPhotoUrl = useCallback(
     (url: string | null) => {
       onPhotoChange(url ? { id: uid('photo'), url } : null);
     },
     [onPhotoChange],
+  );
+
+  const acceptImage = useCallback(
+    (url: string) => {
+      setOriginalUrl(url);
+      setHasBackgroundRemoved(false);
+      setPhotoUrl(url);
+    },
+    [setPhotoUrl],
   );
 
   const handleFile = useCallback(
@@ -158,13 +185,55 @@ function BodyPhotoTab({
       }
       try {
         const url = await fileToDataUrl(file);
-        setUrl(url);
+        acceptImage(url);
       } catch {
         setError('Could not read that image, please try another.');
       }
     },
-    [setUrl],
+    [acceptImage],
   );
+
+  const runRemoval = useCallback(
+    async (opts?: { colorOverride?: string; frameOverride?: boolean }) => {
+      if (!originalUrl) return;
+      const color = opts?.colorOverride ?? bgColor;
+      const shouldFrame = opts?.frameOverride ?? mannequinFrame;
+      setError(null);
+      try {
+        setIsProcessing('removing');
+        const transparent = await removeBackgroundInBrowser(originalUrl);
+        if (shouldFrame) {
+          setIsProcessing('framing');
+          const framed = await standardizeToMannequinFrame(transparent, {
+            color,
+            aspectRatio: 3 / 4,
+            paddingRatio: 0.06,
+          });
+          setPhotoUrl(framed);
+        } else {
+          setIsProcessing('compositing');
+          const composited = await compositeOnColor(transparent, color);
+          setPhotoUrl(composited);
+        }
+        setHasBackgroundRemoved(true);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? `Background removal failed: ${err.message}`
+            : 'Background removal failed.',
+        );
+      } finally {
+        setIsProcessing(null);
+      }
+    },
+    [originalUrl, bgColor, mannequinFrame, setPhotoUrl],
+  );
+
+  const restoreOriginal = () => {
+    if (!originalUrl) return;
+    setPhotoUrl(originalUrl);
+    setHasBackgroundRemoved(false);
+  };
 
   return (
     <div className="space-y-4">
@@ -195,7 +264,10 @@ function BodyPhotoTab({
       >
         {photo ? (
           <div className="flex gap-3">
-            <div className="relative h-32 w-24 shrink-0 overflow-hidden rounded-lg border border-emerald-500/40 bg-slate-950">
+            <div
+              className="relative h-32 w-24 shrink-0 overflow-hidden rounded-lg border border-emerald-500/40"
+              style={{ backgroundColor: hasBackgroundRemoved ? bgColor : '#0b1120' }}
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={photo.url}
@@ -212,34 +284,40 @@ function BodyPhotoTab({
                   <span className="text-sm font-semibold text-neutral-100">
                     Full body photo
                   </span>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-                    Ready
+                  <span
+                    className={cn(
+                      'text-[10px] font-semibold uppercase tracking-wider',
+                      hasBackgroundRemoved ? 'text-brand-300' : 'text-emerald-400',
+                    )}
+                  >
+                    {hasBackgroundRemoved ? 'BG removed' : 'Ready'}
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setUrl(null)}
+                  onClick={() => {
+                    setPhotoUrl(null);
+                    setOriginalUrl(null);
+                    setHasBackgroundRemoved(false);
+                  }}
                   className="text-neutral-500 hover:text-red-400"
                   aria-label="Remove photo"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <p className="mt-1 text-xs text-neutral-400">
-                Looking good. Head to the Garment tab next.
-              </p>
               <div className="mt-2 flex items-center gap-3 text-[11px]">
                 <button
                   type="button"
                   onClick={() => inputRef.current?.click()}
                   className="text-brand-300 hover:text-brand-200"
                 >
-                  Replace photo
+                  Replace
                 </button>
                 <span className="text-slate-700">|</span>
                 <button
                   type="button"
-                  onClick={() => setUrl(SAMPLE_PHOTO)}
+                  onClick={() => acceptImage(SAMPLE_PHOTO)}
                   className="text-neutral-400 hover:text-neutral-200"
                 >
                   Use sample
@@ -251,29 +329,34 @@ function BodyPhotoTab({
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            className="flex w-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-700 bg-slate-950 px-4 py-8 text-center transition hover:border-brand-500 hover:bg-slate-900"
+            className="group flex w-full flex-col items-center gap-3 rounded-lg border border-dashed border-slate-700 bg-slate-950 px-4 py-5 text-center transition hover:border-brand-500 hover:bg-slate-900"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-800 text-brand-300">
-              <Upload className="h-5 w-5" />
+            <div className="flex h-24 w-20 items-center justify-center rounded-md bg-slate-900/50">
+              <MannequinSilhouette className="h-full w-full text-brand-400/60 group-hover:text-brand-300" />
             </div>
             <div>
               <div className="text-sm font-semibold text-neutral-100">
                 Click to upload or drag & drop
               </div>
               <div className="mt-0.5 text-xs text-neutral-500">
-                JPG or PNG · up to 5 MB
+                Best results: T-pose (arms out), facing camera, plain background.
               </div>
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setUrl(SAMPLE_PHOTO);
-              }}
-              className="mt-1 text-[11px] text-neutral-400 hover:text-neutral-200"
-            >
-              Or use a sample photo
-            </button>
+            <div className="flex items-center gap-3 text-[11px]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-neutral-300">
+                <Upload className="h-3 w-3" /> JPG / PNG · 5 MB
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  acceptImage(SAMPLE_PHOTO);
+                }}
+                className="text-neutral-400 hover:text-neutral-200"
+              >
+                Or use sample
+              </button>
+            </div>
           </button>
         )}
 
@@ -283,6 +366,111 @@ function BodyPhotoTab({
           </p>
         )}
       </div>
+
+      {photo && (
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                Background
+              </div>
+              {hasBackgroundRemoved && (
+                <button
+                  type="button"
+                  onClick={restoreOriginal}
+                  className="inline-flex items-center gap-1 text-[11px] text-neutral-400 hover:text-neutral-200"
+                >
+                  <RefreshCw className="h-3 w-3" /> Restore original
+                </button>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {BG_COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  onClick={() => {
+                    setBgColor(c.value);
+                    if (hasBackgroundRemoved)
+                      void runRemoval({ colorOverride: c.value });
+                  }}
+                  className={cn(
+                    'h-7 w-7 rounded-full border-2 transition',
+                    bgColor === c.value
+                      ? 'border-brand-400 ring-2 ring-brand-500/40'
+                      : 'border-slate-700 hover:border-slate-500',
+                  )}
+                  style={{ backgroundColor: c.value }}
+                  title={c.name}
+                  aria-label={`Set background to ${c.name}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-800 bg-slate-950 p-2.5">
+            <input
+              type="checkbox"
+              checked={mannequinFrame}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setMannequinFrame(next);
+                if (hasBackgroundRemoved) void runRemoval({ frameOverride: next });
+              }}
+              className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-brand-500 focus:ring-brand-500"
+            />
+            <span className="min-w-0 flex-1 text-xs">
+              <span className="block font-semibold text-neutral-100">
+                Standardize as mannequin
+              </span>
+              <span className="mt-0.5 block text-neutral-500">
+                Auto-crop tightly around you and center in a 3:4 mannequin frame.
+              </span>
+            </span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => runRemoval()}
+            disabled={!!isProcessing}
+            className={cn(
+              'flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition',
+              'border-brand-500/40 bg-brand-500/10 text-brand-200 hover:bg-brand-500/20',
+              isProcessing && 'opacity-70',
+            )}
+          >
+            {isProcessing === 'removing' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Removing background (first run downloads model...)
+              </>
+            ) : isProcessing === 'compositing' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Applying background color...
+              </>
+            ) : isProcessing === 'framing' ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Framing as mannequin...
+              </>
+            ) : (
+              <>
+                <Scissors className="h-4 w-4" />
+                {hasBackgroundRemoved
+                  ? 'Re-process'
+                  : mannequinFrame
+                    ? 'Remove BG + mannequin frame'
+                    : 'Remove background & apply color'}
+              </>
+            )}
+          </button>
+          <p className="text-[11px] text-neutral-500">
+            Runs entirely in your browser. Pose transformation (arms out to sides)
+            isn&rsquo;t free &mdash; add a Replicate token for full T-pose generation.
+          </p>
+        </div>
+      )}
 
       <input
         ref={inputRef}
@@ -313,6 +501,7 @@ function GarmentTab({
   const [name, setName] = useState<string>(garment?.name ?? '');
   const [urlInput, setUrlInput] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  const [isLoadingUrl, setIsLoadingUrl] = useState(false);
   const [isRemovingBg, setIsRemovingBg] = useState(false);
   const [bgRemovedNote, setBgRemovedNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -357,14 +546,35 @@ function GarmentTab({
     [applyGarment, name],
   );
 
-  const handleUrl = useCallback(() => {
+  const handleUrl = useCallback(async () => {
     setError(null);
     setBgRemovedNote(null);
-    if (!/^https?:\/\//i.test(urlInput)) {
-      setError('Please paste a full http(s) image URL.');
+    const trimmed = urlInput.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setError('Please paste a full http(s) URL.');
       return;
     }
-    applyGarment(urlInput, urlInput);
+    setIsLoadingUrl(true);
+    try {
+      const res = await fetch('/api/resolve-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const data = (await res.json()) as {
+        success: boolean;
+        imageUrl?: string;
+        error?: string;
+      };
+      if (!data.success || !data.imageUrl) {
+        throw new Error(data.error || 'Could not resolve URL to an image.');
+      }
+      applyGarment(data.imageUrl, data.imageUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load URL.');
+    } finally {
+      setIsLoadingUrl(false);
+    }
   }, [urlInput, applyGarment]);
 
   const handleRemoveBg = useCallback(async () => {
@@ -373,23 +583,16 @@ function GarmentTab({
     setBgRemovedNote(null);
     setIsRemovingBg(true);
     try {
-      const res = await fetch('/api/extract-garment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ garmentUrl: garment.rawUrl ?? garment.url }),
-      });
-      const data = (await res.json()) as ExtractGarmentResponse;
-      if (!data.success || !data.transparentGarmentUrl) {
-        throw new Error(data.error || 'Background removal failed');
-      }
-      applyGarment(data.transparentGarmentUrl, garment.rawUrl ?? garment.url);
-      setBgRemovedNote(
-        data.mocked
-          ? 'Mocked — add REPLICATE_API_TOKEN to remove backgrounds for real.'
-          : 'Background removed successfully.',
-      );
+      const source = garment.rawUrl ?? garment.url;
+      const transparent = await removeBackgroundInBrowser(source);
+      applyGarment(transparent, source);
+      setBgRemovedNote('Background removed — runs entirely in your browser.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Background removal failed.');
+      setError(
+        err instanceof Error
+          ? `Background removal failed: ${err.message}`
+          : 'Background removal failed.',
+      );
     } finally {
       setIsRemovingBg(false);
     }
@@ -450,18 +653,36 @@ function GarmentTab({
               type="url"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://example.com/shirt.jpg"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleUrl();
+              }}
+              placeholder="Product page URL or direct image URL"
               className="w-full bg-transparent py-2 text-sm text-neutral-100 placeholder:text-neutral-500 focus:outline-none"
             />
           </div>
           <button
             type="button"
             onClick={handleUrl}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-neutral-100 hover:border-brand-500 hover:bg-slate-800"
+            disabled={isLoadingUrl}
+            className={cn(
+              'flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm font-medium text-neutral-100 hover:border-brand-500 hover:bg-slate-800',
+              isLoadingUrl && 'opacity-70',
+            )}
           >
-            Load
+            {isLoadingUrl ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Loading
+              </>
+            ) : (
+              'Load'
+            )}
           </button>
         </div>
+        <p className="text-[11px] text-neutral-500">
+          Paste a product page (Uniqlo, Amazon, ASOS...) — we&rsquo;ll auto-extract the
+          image. Or paste a direct .jpg/.png URL.
+        </p>
         <button
           type="button"
           onClick={() =>
